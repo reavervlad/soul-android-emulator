@@ -6,8 +6,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <signal.h>
 #include "../core/soul_android.h"
+#include "../core/instance_store.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -523,73 +525,339 @@ void signal_handler(int sig) {
 void print_version(void) {
     printf("\n");
     printf("  Soul Android Emulator v%s\n", soul_get_version());
-    printf("  High-Performance Android Emulator for Windows\n");
+    printf("  High-Performance Android Emulator\n");
     printf("  5x faster | 70%% less RAM | 100+ features\n");
     printf("\n");
 }
 
+// Print usage info
+static void print_usage(void) {
+    printf("Usage: soul [options]\n\n");
+    printf("Instance management:\n");
+    printf("  --create <name>            Create a new instance\n");
+    printf("  --delete <id>              Delete an instance\n");
+    printf("  --list                     List instances\n");
+    printf("  --list --json              List instances (machine-readable JSON)\n");
+    printf("  --start <id>               Start an instance (launches QEMU)\n");
+    printf("  --stop <id>                Stop an instance\n");
+    printf("  --pause <id>               Pause a running instance\n");
+    printf("  --resume <id>              Resume a paused instance\n");
+    printf("  --iso <id> <file.iso>      Set the bootable ISO of an instance\n");
+    printf("  --install <id> <app.apk>   Install an APK via ADB (instance must run)\n");
+    printf("  --adb <id> \"<command>\"     Run an ADB command in the instance\n");
+    printf("\nCreate options (used after --create):\n");
+    printf("  --cpus <n>                 CPU cores (default 4)\n");
+    printf("  --ram <mb>                 RAM in MB (default 2048)\n");
+    printf("  --storage <gb>             Storage in GB (default 32)\n");
+    printf("  --width <w> --height <h>   Resolution (default 1920x1080)\n");
+    printf("  --dpi <dpi>                Density (default 240)\n");
+    printf("  --android <ver>            Android version string (default 11.0)\n");
+    printf("  --iso <file.iso>           Bootable ISO, e.g. Android-x86\n");
+    printf("\nOther:\n");
+    printf("  --console                  Interactive console mode\n");
+    printf("  --help, -h                 Show this help\n");
+    printf("\nInstances are stored in ~/.soul-android/instances.json\n");
+    printf("(SOUL_DATA_DIR overrides the folder; SOUL_QEMU_DISPLAY=none|gtk|sdl\n");
+    printf("overrides the QEMU display; GTK is used when a desktop is detected).\n");
+}
+
+static const char* state_name(InstanceState s) {
+    switch (s) {
+        case INSTANCE_STATE_STOPPED:  return "Stopped";
+        case INSTANCE_STATE_STARTING: return "Starting";
+        case INSTANCE_STATE_RUNNING:  return "Running";
+        case INSTANCE_STATE_PAUSED:   return "Paused";
+        case INSTANCE_STATE_STOPPING: return "Stopping";
+        case INSTANCE_STATE_ERROR:    return "Error";
+    }
+    return "Unknown";
+}
+
+// Failed command counter so the process exit code reflects CLI errors
+static int g_command_failures = 0;
+
+static void cli_error(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(stderr, fmt, args);
+    va_end(args);
+    fputc('\n', stderr);
+    g_command_failures++;
+}
+
+// Print all instances as a JSON document (for the GUI and scripting)
+static void print_instances_json(void) {
+    static char buf[65536];
+    InstanceInfo instances[MAX_INSTANCES];
+    memset(instances, 0, sizeof(instances));
+    soul_list_instances(instances, MAX_INSTANCES);
+    if (instance_store_json(instances, MAX_INSTANCES, buf, sizeof(buf)) == 0) {
+        fputs(buf, stdout);
+    } else {
+        fprintf(stderr, "Failed to serialize instances\n");
+    }
+}
+
+// Parse the optional flags that follow "--create <name>". *i points at the
+// first flag token; it is advanced past every consumed token.
+static bool parse_create_flags(int argc, char* argv[], int* i, InstanceConfig* config) {
+    while (*i < argc && argv[*i][0] == '-') {
+        const char* a = argv[*i];
+        if (strcmp(a, "--cpus") == 0 && *i + 1 < argc) {
+            config->cpu_cores = atoi(argv[++(*i)]);
+        } else if (strcmp(a, "--ram") == 0 && *i + 1 < argc) {
+            config->ram_mb = atoi(argv[++(*i)]);
+        } else if (strcmp(a, "--storage") == 0 && *i + 1 < argc) {
+            config->storage_gb = atoi(argv[++(*i)]);
+        } else if (strcmp(a, "--width") == 0 && *i + 1 < argc) {
+            config->width = atoi(argv[++(*i)]);
+        } else if (strcmp(a, "--height") == 0 && *i + 1 < argc) {
+            config->height = atoi(argv[++(*i)]);
+        } else if (strcmp(a, "--dpi") == 0 && *i + 1 < argc) {
+            config->dpi = atoi(argv[++(*i)]);
+        } else if (strcmp(a, "--android") == 0 && *i + 1 < argc) {
+            snprintf(config->android_version, sizeof(config->android_version),
+                     "%s", argv[++(*i)]);
+        } else if (strcmp(a, "--iso") == 0 && *i + 1 < argc) {
+            snprintf(config->iso_path, sizeof(config->iso_path),
+                     "%s", argv[++(*i)]);
+        } else if (strcmp(a, "--root") == 0) {
+            config->enable_root = true;
+        } else if (strcmp(a, "--no-adb") == 0) {
+            config->enable_adb = false;
+        } else {
+            fprintf(stderr, "Unknown or incomplete create option: %s\n", a);
+            g_command_failures++;
+            return false;
+        }
+        (*i)++;
+    }
+    return true;
+}
+
+// Execute a single command. *i points at the command token and is advanced
+// past every consumed token. Shared by the CLI loop and --console mode.
+static void handle_command(int argc, char* argv[], int* i) {
+    const char* cmd = argv[*i];
+
+    if (strcmp(cmd, "--create") == 0 && *i + 1 < argc) {
+        InstanceConfig config = {0};
+        snprintf(config.name, sizeof(config.name), "%s", argv[++(*i)]);
+        snprintf(config.android_version, sizeof(config.android_version), "11.0");
+        config.cpu_cores = 4;
+        config.ram_mb = 2048;
+        config.storage_gb = 32;
+        config.width = 1920;
+        config.height = 1080;
+        config.dpi = 240;
+        config.enable_adb = true;
+        (*i)++;
+        if (!parse_create_flags(argc, argv, i, &config)) return;
+        int id = soul_create_instance(&config);
+        if (id > 0) {
+            printf("Created instance '%s' with ID %d\n", config.name, id);
+        } else {
+            fprintf(stderr, "Failed to create instance '%s'\n", config.name);
+            g_command_failures++;
+        }
+    }
+    else if (strcmp(cmd, "--delete") == 0 && *i + 1 < argc) {
+        int id = atoi(argv[++(*i)]);
+        if (soul_delete_instance(id) == 0) {
+            printf("Deleted instance %d\n", id);
+        } else {
+            fprintf(stderr, "Instance %d not found\n", id);
+            g_command_failures++;
+        }
+    }
+    else if (strcmp(cmd, "--start") == 0 && *i + 1 < argc) {
+        int id = atoi(argv[++(*i)]);
+        if (soul_start_instance(id) == 0) {
+            printf("Started instance %d\n", id);
+        } else {
+            fprintf(stderr, "Failed to start instance %d\n", id);
+            g_command_failures++;
+        }
+    }
+    else if (strcmp(cmd, "--stop") == 0 && *i + 1 < argc) {
+        int id = atoi(argv[++(*i)]);
+        if (soul_stop_instance(id) == 0) {
+            printf("Stopped instance %d\n", id);
+        } else {
+            fprintf(stderr, "Instance %d not found\n", id);
+            g_command_failures++;
+        }
+    }
+    else if (strcmp(cmd, "--pause") == 0 && *i + 1 < argc) {
+        int id = atoi(argv[++(*i)]);
+        if (soul_pause_instance(id) == 0) {
+            printf("Paused instance %d\n", id);
+        } else {
+            fprintf(stderr, "Failed to pause instance %d\n", id);
+            g_command_failures++;
+        }
+    }
+    else if (strcmp(cmd, "--resume") == 0 && *i + 1 < argc) {
+        int id = atoi(argv[++(*i)]);
+        if (soul_resume_instance(id) == 0) {
+            printf("Resumed instance %d\n", id);
+        } else {
+            fprintf(stderr, "Failed to resume instance %d\n", id);
+            g_command_failures++;
+        }
+    }
+    else if (strcmp(cmd, "--iso") == 0 && *i + 2 < argc) {
+        int id = atoi(argv[++(*i)]);
+        const char* path = argv[++(*i)];
+        InstanceConfig cfg;
+        if (soul_get_config(id, &cfg) == 0) {
+            snprintf(cfg.iso_path, sizeof(cfg.iso_path), "%s", path);
+            if (soul_set_config(id, &cfg) == 0) {
+                printf("ISO of instance %d set to '%s'\n", id, path);
+            } else {
+                fprintf(stderr, "Failed to set ISO for instance %d\n", id);
+                g_command_failures++;
+            }
+        } else {
+            fprintf(stderr, "Instance %d not found\n", id);
+            g_command_failures++;
+        }
+    }
+    else if (strcmp(cmd, "--install") == 0 && *i + 2 < argc) {
+        int id = atoi(argv[++(*i)]);
+        const char* apk = argv[++(*i)];
+        if (soul_install_apk(id, apk) == 0) {
+            printf("APK '%s' installed into instance %d\n", apk, id);
+        } else {
+            fprintf(stderr, "Failed to install '%s' into instance %d\n"
+                            "(the instance must be running with ADB available)\n",
+                    apk, id);
+            g_command_failures++;
+        }
+    }
+    else if (strcmp(cmd, "--adb") == 0 && *i + 2 < argc) {
+        int id = atoi(argv[++(*i)]);
+        const char* acmd = argv[++(*i)];
+        char out[4096] = {0};
+        soul_adb_connect(id); // ensure the device serial is bound
+        if (soul_adb_command(id, acmd, out, sizeof(out)) == 0) {
+            if (out[0] != '\0') fputs(out, stdout);
+        } else {
+            fprintf(stderr, "ADB command failed for instance %d\n"
+                            "(the instance must be running with ADB available)\n",
+                    id);
+            g_command_failures++;
+        }
+    }
+    else if (strcmp(cmd, "--list") == 0) {
+        if (*i + 1 < argc && strcmp(argv[*i + 1], "--json") == 0) {
+            (*i)++;
+            print_instances_json();
+        } else {
+            InstanceInfo instances[MAX_INSTANCES];
+            memset(instances, 0, sizeof(instances));
+            int count = soul_list_instances(instances, MAX_INSTANCES);
+            printf("\nInstances (%d):\n", count);
+            for (int j = 0; j < count; j++) {
+                printf("  [%d] %s - %s (%d CPU, %d MB RAM%s%s)\n",
+                       instances[j].id, instances[j].config.name,
+                       state_name(instances[j].state),
+                       instances[j].config.cpu_cores,
+                       instances[j].config.ram_mb,
+                       instances[j].config.iso_path[0] ? ", ISO: " : "",
+                       instances[j].config.iso_path[0] ? instances[j].config.iso_path : "");
+            }
+        }
+    }
+    else {
+        fprintf(stderr, "Unknown or incomplete option: %s (see --help)\n", cmd);
+        g_command_failures++;
+    }
+}
+
+// Interactive console mode (--console)
+static int console_repl(void) {
+    printf("Soul Android interactive console. Type 'help' for commands, "
+           "'quit' to exit.\n");
+    char line[1024];
+    while (g_running) {
+        printf("soul> ");
+        fflush(stdout);
+        if (!fgets(line, sizeof(line), stdin)) break;
+
+        // Tokenize respecting double quotes
+        char* tokens[64];
+        int targc = 0;
+        for (char* p = line; *p && targc < 64; ) {
+            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+            if (!*p) break;
+            if (*p == '"') {
+                tokens[targc++] = ++p;
+                while (*p && *p != '"') p++;
+            } else {
+                tokens[targc++] = p;
+                while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+            }
+            if (*p) *p++ = '\0';
+        }
+        if (targc == 0) continue;
+
+        if (strcmp(tokens[0], "quit") == 0 || strcmp(tokens[0], "exit") == 0) break;
+        if (strcmp(tokens[0], "help") == 0) { print_usage(); continue; }
+        int i = 0;
+        while (i < targc && g_running) {
+            handle_command(targc, tokens, &i);
+            i++;
+        }
+    }
+    return 0;
+}
+
+// In JSON mode all engine logs go to stderr so stdout stays pure JSON
+static void log_to_stderr(int level, const char* message) {
+    (void)level;
+    fprintf(stderr, "[Soul] %s\n", message);
+}
+
 // Console mode
 int console_main(int argc, char* argv[]) {
-    print_version();
-    
+    // Machine-readable mode: no banner, logs to stderr
+    bool json_mode = false;
+    for (int a = 1; a < argc; a++) {
+        if (strcmp(argv[a], "--json") == 0) {
+            json_mode = true;
+            break;
+        }
+    }
+    if (json_mode) {
+        soul_set_log_callback(log_to_stderr);
+    } else {
+        print_version();
+    }
+
     if (soul_init() != 0) {
         fprintf(stderr, "Failed to initialize Soul Android\n");
         return 1;
     }
-    
+
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            printf("Usage: soul.exe [options]\n\n");
-            printf("Options:\n");
-            printf("  --create <name>   Create new instance\n");
-            printf("  --start <id>      Start instance\n");
-            printf("  --stop <id>       Stop instance\n");
-            printf("  --list            List all instances\n");
-            printf("  --console         Interactive console mode\n");
+            print_usage();
+            soul_shutdown();
             return 0;
         }
-        else if (strcmp(argv[i], "--create") == 0 && i + 1 < argc) {
-            InstanceConfig config = {0};
-            strncpy(config.name, argv[++i], sizeof(config.name) - 1);
-            strcpy(config.android_version, "11.0");
-            config.cpu_cores = 4;
-            config.ram_mb = 2048;
-            config.storage_gb = 32;
-            config.width = 1920;
-            config.height = 1080;
-            config.dpi = 240;
-            config.enable_adb = true;
-            
-            int id = soul_create_instance(&config);
-            printf("Created instance '%s' with ID %d\n", config.name, id);
+        else if (strcmp(argv[i], "--console") == 0) {
+            int rc = console_repl();
+            soul_shutdown();
+            return rc;
         }
-        else if (strcmp(argv[i], "--start") == 0 && i + 1 < argc) {
-            int id = atoi(argv[++i]);
-            soul_start_instance(id);
-            printf("Started instance %d\n", id);
-        }
-        else if (strcmp(argv[i], "--stop") == 0 && i + 1 < argc) {
-            int id = atoi(argv[++i]);
-            soul_stop_instance(id);
-            printf("Stopped instance %d\n", id);
-        }
-        else if (strcmp(argv[i], "--list") == 0) {
-            InstanceInfo instances[MAX_INSTANCES];
-            int count = soul_list_instances(instances, MAX_INSTANCES);
-            printf("\nInstances (%d):\n", count);
-            for (int j = 0; j < count; j++) {
-                const char* states[] = {"Stopped", "Starting", "Running", "Paused", "Stopping", "Error"};
-                printf("  [%d] %s - %s (%d CPU, %d MB RAM)\n",
-                       instances[j].id, instances[j].config.name,
-                       states[instances[j].state],
-                       instances[j].config.cpu_cores,
-                       instances[j].config.ram_mb);
-            }
+        else {
+            handle_command(argc, argv, &i);
         }
     }
-    
+
     soul_shutdown();
-    return 0;
+    return g_command_failures > 0 ? 1 : 0;
 }
 
 #ifdef _WIN32

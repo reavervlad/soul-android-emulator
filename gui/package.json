@@ -1,0 +1,51 @@
+{
+  "name": "soul-android",
+  "version": "1.0.0",
+  "description": "Soul Android - High Performance Android Emulator for Windows",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder",
+    "build:win": "electron-builder --win --x64",
+    "build:linux": "electron-builder --linux",
+    "pack": "electron-builder --dir"
+  },
+  "author": "Soul Android Team",
+  "license": "MIT",
+  "devDependencies": {
+    "electron-builder": "^24.9.1"
+  },
+  "dependencies": {
+    "electron": "^28.0.0",
+    "electron-store": "^8.1.0"
+  },
+  "build": {
+    "appId": "com.soulandroid.emulator",
+    "productName": "Soul Android",
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": ["nsis", "portable"],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico"
+    },
+    "files": [
+      "**/*",
+      "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}",
+      "!**/node_modules/.bin"
+    ],
+    "extraResources": [
+      {
+        "from": "../../../build/windows",
+        "to": "engine",
+        "filter": ["**/*.exe", "**/*.dll"]
+      }
+    ]
+  }
+}

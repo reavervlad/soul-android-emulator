@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Soul Android</title>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <!-- Custom Title Bar -->
+    <div class="title-bar">
+        <div class="title-bar-drag">
+            <div class="app-logo">
+                <i class="fas fa-mobile-alt"></i>
+                <span>Soul Android</span>
+            </div>
+        </div>
+        <div class="title-bar-controls">
+            <button class="title-btn minimize" onclick="window.api.minimize()">
+                <i class="fas fa-minus"></i>
+            </button>
+            <button class="title-btn maximize" onclick="window.api.maximize()">
+                <i class="far fa-square"></i>
+            </button>
+            <button class="title-btn close" onclick="window.api.close()">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+    </div>
+
+    <!-- Main Container -->
+    <div class="main-container">
+        <!-- Sidebar -->
+        <nav class="sidebar">
+            <div class="nav-section">
+                <div class="nav-item active" data-view="instances">
+                    <i class="fas fa-layer-group"></i>
+                    <span>Instances</span>
+                </div>
+                <div class="nav-item" data-view="apps">
+                    <i class="fas fa-th-large"></i>
+                    <span>App Store</span>
+                </div>
+                <div class="nav-item" data-view="performance">
+                    <i class="fas fa-chart-line"></i>
+                    <span>Performance</span>
+                </div>
+                <div class="nav-item" data-view="network">
+                    <i class="fas fa-network-wired"></i>
+                    <span>Network</span>
+                </div>
+                <div class="nav-item" data-view="macros">
+                    <i class="fas fa-robot"></i>
+                    <span>Macros</span>
+                </div>
+                <div class="nav-item" data-view="backups">
+                    <i class="fas fa-cloud-upload-alt"></i>
+                    <span>Backups</span>
+                </div>
+            </div>
+            <div class="nav-section bottom">
+                <div class="nav-item" data-view="settings">
+                    <i class="fas fa-cog"></i>
+                    <span>Settings</span>
+                </div>
+                <div class="nav-item" data-view="help">
+                    <i class="fas fa-question-circle"></i>
+                    <span>Help</span>
+                </div>
+            </div>
+        </nav>
+
+        <!-- Content Area -->
+        <main class="content">
+            <!-- Instances View -->
+            <div id="instances-view" class="view active">
+                <div class="view-header">
+                    <h1>Android Instances</h1>
+                    <div class="header-actions">
+                        <button class="btn btn-primary" onclick="showCreateModal()">
+                            <i class="fas fa-plus"></i> New Instance
+                        </button>
+                    </div>
+                </div>
+                
+                <div class="instances-grid" id="instances-grid">
+                    <!-- Instances will be loaded here -->
+                </div>
+                
+                <!-- Empty state -->
+                <div class="empty-state" id="empty-state" style="display: none;">
+                    <i class="fas fa-mobile-alt"></i>
+                    <h2>No Instances Yet</h2>
+                    <p>Create your first Android instance to get started</p>
+                    <button class="btn btn-primary" onclick="showCreateModal()">
+                        <i class="fas fa-plus"></i> Create Instance
+                    </button>
+                </div>
+            </div>
+
+            <!-- Performance View -->
+            <div id="performance-view" class="view">
+                <div class="view-header">
+                    <h1>Performance Monitor</h1>
+                </div>
+                <div class="performance-grid">
+                    <div class="perf-card">
+                        <div class="perf-icon cpu"><i class="fas fa-microchip"></i></div>
+                        <div class="perf-info">
+                            <span class="perf-label">CPU Usage</span>
+                            <span class="perf-value" id="cpu-usage">0%</span>
+                        </div>
+                        <div class="perf-bar">
+                            <div class="perf-fill" id="cpu-bar" style="width: 0%"></div>
+                        </div>
+                    </div>
+                    <div class="perf-card">
+                        <div class="perf-icon ram"><i class="fas fa-memory"></i></div>
+                        <div class="perf-info">
+                            <span class="perf-label">RAM Usage</span>
+                            <span class="perf-value" id="ram-usage">0 MB</span>
+                        </div>
+                        <div class="perf-bar">
+                            <div class="perf-fill" id="ram-bar" style="width: 0%"></div>
+                        </div>
+                    </div>
+                    <div class="perf-card">
+                        <div class="perf-icon gpu"><i class="fas fa-tv"></i></div>
+                        <div class="perf-info">
+                            <span class="perf-label">GPU Usage</span>
+                            <span class="perf-value" id="gpu-usage">0%</span>
+                        </div>
+                        <div class="perf-bar">
+                            <div class="perf-fill" id="gpu-bar" style="width: 0%"></div>
+                        </div>
+                    </div>
+                    <div class="perf-card highlight">
+                        <div class="perf-icon fps"><i class="fas fa-tachometer-alt"></i></div>
+                        <div class="perf-info">
+                            <span class="perf-label">Current FPS</span>
+                            <span class="perf-value large" id="fps-value">0</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="charts-section">
+                    <div class="chart-card">
+                        <h3>Resource Usage Over Time</h3>
+                        <canvas id="resource-chart"></canvas>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Settings View -->
+            <div id="settings-view" class="view">
+                <div class="view-header">
+                    <h1>Settings</h1>
+                </div>
+                <div class="settings-sections">
+                    <div class="settings-section">
+                        <h3><i class="fas fa-palette"></i> Appearance</h3>
+                        <div class="setting-item">
+                            <label>Theme</label>
+                            <select id="theme-select">
+                                <option value="dark">Dark</option>
+                                <option value="light">Light</option>
+                                <option value="midnight">Midnight Blue</option>
+                                <option value="forest">Forest Green</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="settings-section">
+                        <h3><i class="fas fa-desktop"></i> Default Instance Settings</h3>
+                        <div class="setting-item">
+                            <label>Default Resolution</label>
+                            <select id="resolution-select">
+                                <option value="1920x1080">1920x1080 (Full HD)</option>
+                                <option value="2560x1440">2560x1440 (2K)</option>
+                                <option value="1280x720">1280x720 (HD)</option>
+                                <option value="720x1280">720x1280 (Portrait)</option>
+                            </select>
+                        </div>
+                        <div class="setting-item">
+                            <label>Default RAM</label>
+                            <select id="ram-select">
+                                <option value="1024">1 GB</option>
+                                <option value="2048" selected>2 GB</option>
+                                <option value="4096">4 GB</option>
+                                <option value="8192">8 GB</option>
+                            </select>
+                        </div>
+                        <div class="setting-item">
+                            <label>Default CPU Cores</label>
+                            <select id="cpu-select">
+                                <option value="2">2 Cores</option>
+                                <option value="4" selected>4 Cores</option>
+                                <option value="6">6 Cores</option>
+                                <option value="8">8 Cores</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="settings-section">
+                        <h3><i class="fas fa-window-maximize"></i> Window Behavior</h3>
+                        <div class="setting-item">
+                            <label>Start minimized to tray</label>
+                            <label class="switch">
+                                <input type="checkbox" id="start-minimized">
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                        <div class="setting-item">
+                            <label>Close to tray</label>
+                            <label class="switch">
+                                <input type="checkbox" id="close-to-tray" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Help View -->
+            <div id="help-view" class="view">
+                <div class="view-header">
+                    <h1>Help & About</h1>
+                </div>
+                <div class="about-section">
+                    <div class="about-logo">
+                        <i class="fas fa-mobile-alt"></i>
+                    </div>
+                    <h2>Soul Android v1.0.0</h2>
+                    <p>High-Performance Android Emulator for Windows</p>
+                    <div class="features-highlight">
+                        <div class="feature">
+                            <i class="fas fa-bolt"></i>
+                            <span>5x Faster than BlueStacks</span>
+                        </div>
+                        <div class="feature">
+                            <i class="fas fa-memory"></i>
+                            <span>70% Less RAM Usage</span>
+                        </div>
+                        <div class="feature">
+                            <i class="fas fa-layer-group"></i>
+                            <span>Multi-Instance Support</span>
+                        </div>
+                        <div class="feature">
+                            <i class="fas fa-gamepad"></i>
+                            <span>120+ FPS Gaming</span>
+                        </div>
+                    </div>
+                    <div class="help-links">
+                        <a href="#" onclick="openExternal('https://github.com/soulandroid')">
+                            <i class="fab fa-github"></i> GitHub
+                        </a>
+                        <a href="#" onclick="openExternal('https://soulandroid.com/docs')">
+                            <i class="fas fa-book"></i> Documentation
+                        </a>
+                        <a href="#" onclick="openExternal('https://discord.gg/soulandroid')">
+                            <i class="fab fa-discord"></i> Discord
+                        </a>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- Create Instance Modal -->
+    <div class="modal" id="create-modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>Create New Instance</h2>
+                <button class="modal-close" onclick="hideCreateModal()">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>Instance Name</label>
+                    <input type="text" id="instance-name" placeholder="My Android Instance">
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Android Version</label>
+                        <select id="android-version">
+                            <option value="11.0">Android 11</option>
+                            <option value="12.0">Android 12</option>
+                            <option value="13.0">Android 13</option>
+                            <option value="14.0">Android 14</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Graphics Mode</label>
+                        <select id="graphics-mode">
+                            <option value="opengl">OpenGL (Recommended)</option>
+                            <option value="vulkan">Vulkan</option>
+                            <option value="directx">DirectX 12</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>CPU Cores</label>
+                        <select id="create-cpu">
+                            <option value="2">2 Cores</option>
+                            <option value="4" selected>4 Cores</option>
+                            <option value="6">6 Cores</option>
+                            <option value="8">8 Cores</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>RAM</label>
+                        <select id="create-ram">
+                            <option value="1024">1 GB</option>
+                            <option value="2048" selected>2 GB</option>
+                            <option value="4096">4 GB</option>
+                            <option value="8192">8 GB</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>Resolution</label>
+                    <select id="create-resolution">
+                        <option value="1920x1080">1920x1080 (Full HD)</option>
+                        <option value="2560x1440">2560x1440 (2K)</option>
+                        <option value="1280x720">1280x720 (HD)</option>
+                        <option value="720x1280">720x1280 (Portrait)</option>
+                    </select>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="hideCreateModal()">Cancel</button>
+                <button class="btn btn-primary" onclick="createInstance()">
+                    <i class="fas fa-plus"></i> Create
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script src="renderer.js"></script>
+</body>
+</html>

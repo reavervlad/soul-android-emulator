@@ -87,6 +87,7 @@ typedef struct {
     bool enable_adb;
     bool enable_keyboard_mapping;
     bool enable_gamepad;
+    char iso_path[1024];        // Bootable ISO (e.g. Android-x86) used by QEMU
     char shared_folder[1024];
 } InstanceConfig;
 

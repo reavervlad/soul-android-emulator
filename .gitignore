@@ -47,3 +47,9 @@ source/ui/electron/dist/
 secrets/
 .env
 .env.local
+
+# Debian packaging artifacts and local builds
+build/debian/
+build/pkg*/
+*.deb
+packaging/build/

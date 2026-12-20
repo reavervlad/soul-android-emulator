@@ -1,5 +1,12 @@
 # 🚀 Soul Android Emulator
 
+> **📦 Ready-to-use Linux package (Ubuntu 22.04):** download the `.deb` from
+> [Releases](../../releases) — `apt` installs QEMU + ADB automatically.
+> **Guía completa en español:** [README-es.md](README-es.md) ·
+> **What this repo changes vs upstream:** [packaging/USAGE.md](packaging/USAGE.md)
+> (instance persistence, full CLI, bootable-ISO QEMU startup, KVM/TCG
+> auto-selection, Electron GUI wired to the engine).
+
 <div align="center">
 
 ![Soul Android](https://img.shields.io/badge/Soul%20Android-v1.0.0-6366f1?style=for-the-badge&logo=android&logoColor=white)

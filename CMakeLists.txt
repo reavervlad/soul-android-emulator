@@ -27,6 +27,7 @@ set(CORE_SOURCES
     source/core/sensor_emulator.c
     source/core/filesystem_bridge.c
     source/core/adb_integration.c
+    source/core/instance_store.c
 )
 
 set(NATIVE_SOURCES

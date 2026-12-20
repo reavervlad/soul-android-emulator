@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <errno.h>
 #include "soul_android.h"
+#include "instance_store.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -46,6 +47,7 @@ typedef pthread_mutex_t mutex_t;
 static bool g_initialized = false;
 static InstanceInfo g_instances[MAX_INSTANCES];
 static int g_instance_count = 0;
+static int g_next_id = 1;
 static mutex_t g_mutex;
 static bool g_mutex_created = false;
 
@@ -89,14 +91,44 @@ static int find_instance(int id) {
     return -1;
 }
 
+// Append a single-quoted, shell-safe token: '...'\''...' for embedded quotes
+static void append_shell_quoted(char* cmd, size_t size, const char* s) {
+    size_t o = strlen(cmd);
+    if (o + 3 >= size) return;
+    cmd[o++] = '\''; cmd[o] = '\0';
+    for (const char* p = s; *p; p++) {
+        if (o + 5 >= size) break;
+        if (*p == '\'') {
+            // close quote, escaped quote, reopen
+            cmd[o++] = '\''; cmd[o++] = '\\'; cmd[o++] = '\''; cmd[o++] = '\'';
+        } else {
+            cmd[o++] = *p;
+        }
+        cmd[o] = '\0';
+    }
+    if (o + 2 < size) {
+        cmd[o++] = '\'';
+        cmd[o] = '\0';
+    }
+}
+
+// Pick the QEMU display: explicit override, GTK on a desktop session, else none
+static const char* qemu_display_mode(void) {
+    const char* disp = getenv("SOUL_QEMU_DISPLAY");
+    if (disp && *disp) return disp;
+    const char* dpy = getenv("DISPLAY");
+    return (dpy && *dpy) ? "gtk" : "none";
+}
+
 // Generate QEMU command line
 static char* build_qemu_command(const InstanceConfig* config, int instance_id) {
     static char cmd[8192];
-    
+
     int adb_port = 5555 + (instance_id * 2);
     int vnc_port = 5900 + instance_id;
-    
+
 #ifdef _WIN32
+    (void)qemu_display_mode;
     snprintf(cmd, sizeof(cmd),
         "qemu-system-x86_64.exe "
         "-name \"%s\" "
@@ -117,11 +149,17 @@ static char* build_qemu_command(const InstanceConfig* config, int instance_id) {
         instance_id
     );
 #else
-    snprintf(cmd, sizeof(cmd),
+    // -cpu host only works with KVM; fall back to a portable CPU without it
+    bool kvm = access("/dev/kvm", R_OK | W_OK) == 0;
+    const char* machine = kvm ? "q35,accel=kvm:tcg" : "q35,accel=tcg";
+    const char* cpu = kvm ? "host" : "max";
+
+    // Compose the command incrementally so paths stay shell-quoted
+    cmd[0] = '\0';
+    const char* fmt_head =
         "qemu-system-x86_64 "
-        "-name \"%s\" "
-        "-machine q35,accel=kvm:tcg "
-        "-cpu host "
+        "-machine %s "
+        "-cpu %s "
         "-smp %d "
         "-m %d "
         "-device virtio-gpu-pci "
@@ -129,24 +167,37 @@ static char* build_qemu_command(const InstanceConfig* config, int instance_id) {
         "-device virtio-keyboard-pci "
         "-device virtio-net-pci,netdev=net0 "
         "-netdev user,id=net0,hostfwd=tcp::%d-:5555 "
+        "-display %s "
         "-vnc :%d "
         "-daemonize "
-        "-pidfile /tmp/soul_instance_%d.pid",
-        config->name,
-        config->cpu_cores,
-        config->ram_mb,
-        adb_port,
-        instance_id,
-        instance_id
-    );
+        "-pidfile /tmp/soul_instance_%d.pid";
+    snprintf(cmd, sizeof(cmd), fmt_head,
+        machine, cpu, config->cpu_cores, config->ram_mb,
+        adb_port, qemu_display_mode(), vnc_port, instance_id);
+
+    // Instance name as window title (quoted, not interpolated by the shell)
+    size_t o = strlen(cmd);
+    snprintf(cmd + o, sizeof(cmd) - o, " -name ");
+    append_shell_quoted(cmd, sizeof(cmd), config->name);
+
+    // Bootable ISO (required to actually boot Android)
+    if (config->iso_path[0] != '\0') {
+        o = strlen(cmd);
+        snprintf(cmd + o, sizeof(cmd) - o, " -cdrom ");
+        append_shell_quoted(cmd, sizeof(cmd), config->iso_path);
+        o = strlen(cmd);
+        snprintf(cmd + o, sizeof(cmd) - o, " -boot order=d");
+    }
 #endif
-    
+
     return cmd;
 }
 
 // Update instance state
 static void update_state(int slot, InstanceState state) {
     g_instances[slot].state = state;
+    // Persist state transitions so they survive process restarts
+    instance_store_save(g_instances, MAX_INSTANCES);
     if (g_state_callback) {
         g_state_callback(g_instances[slot].id, state);
     }
@@ -170,7 +221,21 @@ SOUL_API int soul_init(void) {
     // Initialize instance array
     memset(g_instances, 0, sizeof(g_instances));
     g_instance_count = 0;
-    
+
+    // Restore persisted instances (survives CLI/GUI restarts)
+    int loaded = instance_store_load(g_instances, MAX_INSTANCES);
+    if (loaded > 0) {
+        g_instance_count = loaded;
+        for (int i = 0; i < MAX_INSTANCES; i++) {
+            if (g_instances[i].id >= g_next_id) {
+                g_next_id = g_instances[i].id + 1;
+            }
+        }
+        log_message(0, "Restored %d instance(s) from %s", loaded,
+                    getenv("SOUL_DATA_DIR") ? "SOUL_DATA_DIR"
+                                            : "~/.soul-android/instances.json");
+    }
+
     log_message(0, "Soul Android v%s initialized", SOUL_VERSION_STRING);
     g_initialized = true;
     
@@ -219,18 +284,22 @@ SOUL_API int soul_create_instance(const InstanceConfig* config) {
     }
     
     // Generate unique ID
-    static int next_id = 1;
-    int id = next_id++;
+    int id = g_next_id++;
     
     // Initialize instance
     memset(&g_instances[slot], 0, sizeof(InstanceInfo));
     g_instances[slot].id = id;
     g_instances[slot].state = INSTANCE_STATE_STOPPED;
     memcpy(&g_instances[slot].config, config, sizeof(InstanceConfig));
-    g_instances[slot].adb_port = 5555 + (slot * 2);
-    
+    // Keep in sync with build_qemu_command() and filesystem_bridge.c:
+    // the hostfwd and adb tooling use the instance ID, not the slot index
+    g_instances[slot].adb_port = 5555 + (id * 2);
+
     g_instance_count++;
-    
+
+    // Persist the new instance immediately
+    instance_store_save(g_instances, MAX_INSTANCES);
+
     log_message(0, "Created instance '%s' with ID %d", config->name, id);
     
     mutex_unlock(&g_mutex);
@@ -256,7 +325,10 @@ SOUL_API int soul_delete_instance(int instance_id) {
     // Clear slot
     memset(&g_instances[slot], 0, sizeof(InstanceInfo));
     g_instance_count--;
-    
+
+    // Persist the removal
+    instance_store_save(g_instances, MAX_INSTANCES);
+
     log_message(0, "Deleted instance ID %d", instance_id);
     
     mutex_unlock(&g_mutex);
@@ -278,7 +350,24 @@ SOUL_API int soul_start_instance(int instance_id) {
         mutex_unlock(&g_mutex);
         return 0; // Already running
     }
-    
+
+    // A bootable ISO is required, otherwise QEMU exits with "No bootable device"
+    const char* iso = g_instances[slot].config.iso_path;
+    if (iso[0] == '\0') {
+        update_state(slot, INSTANCE_STATE_ERROR);
+        log_message(2, "Instance %d has no bootable ISO; set one with "
+                       "'soul --iso %d <file.iso>' or at creation time "
+                       "(--iso <file.iso>)", instance_id, instance_id);
+        mutex_unlock(&g_mutex);
+        return -1;
+    }
+    if (access(iso, R_OK) != 0) {
+        update_state(slot, INSTANCE_STATE_ERROR);
+        log_message(2, "Cannot read ISO '%s': %s", iso, strerror(errno));
+        mutex_unlock(&g_mutex);
+        return -1;
+    }
+
     update_state(slot, INSTANCE_STATE_STARTING);
     
     // Build and execute QEMU command
@@ -458,9 +547,9 @@ SOUL_API int soul_get_instance_info(int instance_id, InstanceInfo* info) {
 
 SOUL_API int soul_list_instances(InstanceInfo* instances, int max_count) {
     if (!g_initialized || !instances) return -1;
-    
+
     mutex_lock(&g_mutex);
-    
+
     int count = 0;
     for (int i = 0; i < MAX_INSTANCES && count < max_count; i++) {
         if (g_instances[i].id > 0) {
@@ -468,9 +557,44 @@ SOUL_API int soul_list_instances(InstanceInfo* instances, int max_count) {
             count++;
         }
     }
-    
+
     mutex_unlock(&g_mutex);
     return count;
+}
+
+SOUL_API int soul_set_config(int instance_id, const InstanceConfig* config) {
+    if (!g_initialized || !config) return -1;
+
+    mutex_lock(&g_mutex);
+
+    int slot = find_instance(instance_id);
+    if (slot < 0) {
+        mutex_unlock(&g_mutex);
+        return -1;
+    }
+
+    memcpy(&g_instances[slot].config, config, sizeof(InstanceConfig));
+    instance_store_save(g_instances, MAX_INSTANCES);
+
+    mutex_unlock(&g_mutex);
+    return 0;
+}
+
+SOUL_API int soul_get_config(int instance_id, InstanceConfig* config) {
+    if (!g_initialized || !config) return -1;
+
+    mutex_lock(&g_mutex);
+
+    int slot = find_instance(instance_id);
+    if (slot < 0) {
+        mutex_unlock(&g_mutex);
+        return -1;
+    }
+
+    memcpy(config, &g_instances[slot].config, sizeof(InstanceConfig));
+
+    mutex_unlock(&g_mutex);
+    return 0;
 }
 
 // Callbacks
