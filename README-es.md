@@ -21,6 +21,22 @@ La lista completa de cambios está en [`packaging/USAGE.md`](packaging/USAGE.md)
    Electron incluido), entrada de menú "Soul Android" y la guía en
    `/usr/share/doc/soul-android-emulator/USAGE.md`.
 
+**Dependencias por separado (opcional).** Si instalas con `dpkg -i` en vez de
+`apt install ./`, o quieres las dependencias a mano:
+
+```bash
+sudo apt update
+sudo apt install -y qemu-system-x86 adb libgtk-3-0 libnss3 libasound2 libgbm1
+```
+
+`libc6` no hace falta pedirla: toda Ubuntu 22.04 trae glibc 2.35.
+
+**Compatibilidad Ubuntu 22.04.** Verificado sobre el `.deb` publicado: los
+binarios `soul`/`soul_android` exigen como máximo símbolos glibc **2.34** y
+el runtime de Electron **2.17**; jammy trae **2.35**, por lo que instala y
+ejecuta con margen. `Depends` declara `libc6 (>= 2.35)`, exactamente la
+versión de Ubuntu 22.04.
+
 ## Arrancar Android
 
 El único requisito extra es una **ISO de Android-x86** (~900 MB, no incluida):
